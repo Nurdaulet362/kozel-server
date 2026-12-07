@@ -1,0 +1,13 @@
+{
+  "name": "kozel-kz-online-server",
+  "version": "2.0.0",
+  "description": "Zero-dependency authoritative WebSocket multiplayer server for Kozel KZ iOS card game",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test server.test.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
