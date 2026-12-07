@@ -567,6 +567,8 @@ class KozelServerMatch {
     this.activeTurnSeat = 0;
     this.nextRoundStarterSeat = 0;
     this.currentTrick = null;
+    this.latestTrickAction = null;
+    this.lastResolvedTrick = null;
     this.lastCompletedRound = null;
     this.isMatchOver = false;
 
@@ -590,6 +592,8 @@ class KozelServerMatch {
     this.roundNumber += 1;
     this.lastCompletedRound = null;
     this.currentTrick = null;
+    this.latestTrickAction = null;
+    this.lastResolvedTrick = null;
     this.latestTrumpChange = null;
     this.trumpHasChanged = false;
     this.nextRoundVotes.clear();
@@ -691,7 +695,16 @@ class KozelServerMatch {
       contributions,
       currentWinnerSeat: seat,
       currentWinningCards: ordered,
+      faceUpBatches: [ordered],
       allPotCards: [...ordered]
+    };
+    this.latestTrickAction = {
+      id: crypto.randomUUID(),
+      seatIndex: seat,
+      playerName: this.players[seat].name,
+      kind: 'lead',
+      faceUpCards: ordered,
+      cardCount: ordered.length
     };
 
     this.advanceTurnOrFinishTrick(seat);
@@ -717,7 +730,16 @@ class KozelServerMatch {
       trick.requiredContribution = newTotal;
       trick.currentWinnerSeat = seat;
       trick.currentWinningCards = ordered;
+      trick.faceUpBatches.push(ordered);
       trick.allPotCards.push(...ordered);
+      this.latestTrickAction = {
+        id: crypto.randomUUID(),
+        seatIndex: seat,
+        playerName: this.players[seat].name,
+        kind: 'rebeat',
+        faceUpCards: ordered,
+        cardCount: ordered.length
+      };
       this.advanceTurnOrFinishTrick(seat);
       return;
     }
@@ -731,11 +753,28 @@ class KozelServerMatch {
       trick.contributions[seat] = (trick.contributions[seat] || 0) + trick.batchSize;
       trick.currentWinnerSeat = seat;
       trick.currentWinningCards = ordered;
+      trick.faceUpBatches.push(ordered);
       trick.allPotCards.push(...ordered);
+      this.latestTrickAction = {
+        id: crypto.randomUUID(),
+        seatIndex: seat,
+        playerName: this.players[seat].name,
+        kind: 'beat',
+        faceUpCards: ordered,
+        cardCount: ordered.length
+      };
     } else {
       this.removeCards(cards, seat);
       trick.contributions[seat] = (trick.contributions[seat] || 0) + trick.batchSize;
       trick.allPotCards.push(...cards);
+      this.latestTrickAction = {
+        id: crypto.randomUUID(),
+        seatIndex: seat,
+        playerName: this.players[seat].name,
+        kind: 'slough',
+        faceUpCards: [],
+        cardCount: trick.batchSize
+      };
     }
 
     this.advanceTurnOrFinishTrick(seat);
@@ -745,6 +784,14 @@ class KozelServerMatch {
     if (this.lastCompletedRound || this.isMatchOver) throw new Error('Раунд завершён.');
     if (!this.currentTrick || seat !== this.activeTurnSeat) throw new Error('Сейчас не ваш ход.');
     if (this.deficit(seat) !== 0) throw new Error('Сначала закройте карты для равного счёта.');
+    this.latestTrickAction = {
+      id: crypto.randomUUID(),
+      seatIndex: seat,
+      playerName: this.players[seat].name,
+      kind: 'pass',
+      faceUpCards: [],
+      cardCount: 0
+    };
     this.advanceTurnOrFinishTrick(seat);
   }
 
@@ -808,6 +855,31 @@ class KozelServerMatch {
     const trick = this.currentTrick;
     if (!trick) return;
     const winner = trick.currentWinnerSeat;
+    const prevFaceUp =
+      trick.faceUpBatches.length >= 2 ? trick.faceUpBatches[trick.faceUpBatches.length - 2] : [];
+    const closedCnt = Math.max(
+      0,
+      trick.allPotCards.length - trick.currentWinningCards.length - prevFaceUp.length
+    );
+    const finalAction = this.latestTrickAction || {
+      id: crypto.randomUUID(),
+      seatIndex: winner,
+      playerName: this.players[winner].name,
+      kind: 'beat',
+      faceUpCards: trick.currentWinningCards,
+      cardCount: trick.currentWinningCards.length
+    };
+    this.lastResolvedTrick = {
+      id: crypto.randomUUID(),
+      winnerSeat: winner,
+      winnerName: this.players[winner].name,
+      winningCards: trick.currentWinningCards,
+      previousWinningCards: prevFaceUp,
+      closedCardCount: closedCnt,
+      totalPotCardCount: trick.allPotCards.length,
+      finalAction
+    };
+
     this.players[winner].tricksWonCount += 1;
     this.players[winner].capturedCards.push(...trick.allPotCards);
     this.currentTrick = null;
@@ -962,6 +1034,10 @@ class KozelServerMatch {
       for (const [k, v] of Object.entries(this.currentTrick.contributions)) {
         stringContribs[String(k)] = v;
       }
+      const prevFaceUp =
+        this.currentTrick.faceUpBatches.length >= 2
+          ? this.currentTrick.faceUpBatches[this.currentTrick.faceUpBatches.length - 2]
+          : null;
       publicTrick = {
         leaderSeat: this.currentTrick.leaderSeat,
         batchSize: this.currentTrick.batchSize,
@@ -970,6 +1046,8 @@ class KozelServerMatch {
         contributions: stringContribs,
         currentWinnerSeat: this.currentTrick.currentWinnerSeat,
         currentWinningCards: this.currentTrick.currentWinningCards,
+        previousWinningCards: prevFaceUp,
+        lastAction: this.latestTrickAction,
         totalPotCardCount: this.currentTrick.allPotCards.length
       };
     }
@@ -1012,6 +1090,7 @@ class KozelServerMatch {
       activeTurnSeat: this.activeTurnSeat,
       maxLeadCount: this.maxLeadCount,
       currentTrick: publicTrick,
+      lastResolvedTrick: this.lastResolvedTrick,
       lastCompletedRound: this.lastCompletedRound,
       isMatchOver: this.isMatchOver,
       roomCode: roomMeta.roomCode || null,
