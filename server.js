@@ -239,7 +239,7 @@ function attachWebSocketUpgrade(httpServer, onConnection) {
 const SUITS = ['♠', '♣', '♥', '♦'];
 const SUIT_ORDER = { '♠': 0, '♥': 1, '♣': 2, '♦': 3 };
 const RANK_POINTS = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 2, 5: 3, 6: 4, 7: 10, 8: 11 }; // 6..9, J, Q, K, 10, A
-const SPAS_BY_MODE = { 2: 41, 3: 31, 4: 41, 5: 21, 6: 31 };
+const SPAS_BY_MODE = { 2: 41, 3: 31, 4: 41, 6: 31 };
 const PENALTY_LIMIT = 24;
 
 function teamCountForMode(mode) {
@@ -1134,7 +1134,6 @@ function createKozelServer(options = {}) {
     [2, []],
     [3, []],
     [4, []],
-    [5, []],
     [6, []]
   ]); // mode -> Array<{ token, name, ws }>
 
@@ -1540,7 +1539,7 @@ function createKozelServer(options = {}) {
           case 'quickMatch': {
             if (!token) throw new Error('Отсутствует токен игрока.');
             const mode = Number(msg.mode);
-            if (![2, 3, 4, 5, 6].includes(mode)) throw new Error('Допустимо от 2 до 6 игроков.');
+            if (![2, 3, 4, 6].includes(mode)) throw new Error('Допустимы режимы на 2, 3, 4 или 6 игроков.');
 
             removeFromAllQueues(token);
             detachPlayerFromRoom(ws, true);
@@ -1609,7 +1608,7 @@ function createKozelServer(options = {}) {
           case 'createRoom': {
             if (!token) throw new Error('Отсутствует токен игрока.');
             const mode = Number(msg.mode);
-            if (![2, 3, 4, 5, 6].includes(mode)) throw new Error('Допустимо от 2 до 6 игроков.');
+            if (![2, 3, 4, 6].includes(mode)) throw new Error('Допустимы режимы на 2, 3, 4 или 6 игроков.');
 
             removeFromAllQueues(token);
             detachPlayerFromRoom(ws, true);
