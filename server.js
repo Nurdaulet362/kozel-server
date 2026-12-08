@@ -564,8 +564,10 @@ class KozelServerMatch {
     this.initialPlacement = { topAcePermanent: { _0: { suit: '♥', rank: 8 } } };
     this.trumpHasChanged = false;
     this.latestTrumpChange = null;
-    this.activeTurnSeat = 0;
-    this.nextRoundStarterSeat = 0;
+    const initialRandomSeat = crypto.randomInt(0, this.mode);
+    this.activeTurnSeat = initialRandomSeat;
+    this.nextRoundStarterSeat = initialRandomSeat;
+    this.lastTrickWinnerSeat = null;
     this.currentTrick = null;
     this.latestTrickAction = null;
     this.lastResolvedTrick = null;
@@ -882,6 +884,7 @@ class KozelServerMatch {
 
     this.players[winner].tricksWonCount += 1;
     this.players[winner].capturedCards.push(...trick.allPotCards);
+    this.lastTrickWinnerSeat = winner;
     this.currentTrick = null;
 
     this.drawFromStockStarting(winner);
@@ -937,11 +940,25 @@ class KozelServerMatch {
     }
   }
 
+  initialTrumpMultiplier() {
+    const p = this.initialPlacement || {};
+    const card =
+      p.topAcePermanent?._0 ||
+      p.penultimateSixHalfOpen?._0 ||
+      p.sixthCardHalfOpen?._0 ||
+      p.sixPlayerFixed?._0;
+    if (card && (card.rank === 8 || card.rank === 0)) {
+      return 2;
+    }
+    return 1;
+  }
+
   finishRound() {
     this.turnDeadlineAt = null;
     this.turnDurationMs = null;
 
     const spas = SPAS_BY_MODE[this.mode];
+    const multiplier = this.initialTrumpMultiplier();
     const tCount = teamCountForMode(this.mode);
     const tPoints = new Array(tCount).fill(0);
     const tTricks = new Array(tCount).fill(0);
@@ -963,23 +980,24 @@ class KozelServerMatch {
       const members = this.players.filter((p) => p.teamIndex === t).map((p) => p.name);
       const pts = tPoints[t];
       const tricks = tTricks[t];
-      let penalty = 0;
+      let basePenalty = 0;
       let badge = 'Победа раунда';
 
       if (pts === maxPoints) {
-        penalty = 0;
+        basePenalty = 0;
         badge = isTie ? 'Ничья (ровно)' : 'Победа раунда';
       } else if (tricks === 0) {
-        penalty = 6;
+        basePenalty = 6;
         badge = 'Без взяток (+6)';
       } else if (pts < spas) {
-        penalty = 4;
+        basePenalty = 4;
         badge = 'Без спаса (+4)';
       } else {
-        penalty = 2;
+        basePenalty = 2;
         badge = 'Со спасом (+2)';
       }
 
+      const penalty = basePenalty * multiplier;
       this.teamPenalties[t] += penalty;
       results.push({
         teamIndex: t,
@@ -993,9 +1011,23 @@ class KozelServerMatch {
       });
     }
 
-    const firstWinTeam = topTeams[0] ?? 0;
-    const starterPlayer = this.players.find((p) => p.teamIndex === firstWinTeam);
-    if (starterPlayer) this.nextRoundStarterSeat = starterPlayer.seatIndex;
+    // Следующий раунд начинает победитель предыдущей катки (в 2v2 / 2v2v2 — тот из победившей команды,
+    // кто забрал последнюю взятку, иначе набравший больше очков в команде)
+    if (
+      typeof this.lastTrickWinnerSeat === 'number' &&
+      topTeams.includes(teamIndexForSeat(this.mode, this.lastTrickWinnerSeat))
+    ) {
+      this.nextRoundStarterSeat = this.lastTrickWinnerSeat;
+    } else {
+      const firstWinTeam = topTeams[0] ?? 0;
+      const teamPlayers = this.players.filter((p) => p.teamIndex === firstWinTeam);
+      teamPlayers.sort(
+        (a, b) =>
+          b.capturedCards.reduce((s, c) => s + cardPoints(c), 0) -
+          a.capturedCards.reduce((s, c) => s + cardPoints(c), 0)
+      );
+      if (teamPlayers[0]) this.nextRoundStarterSeat = teamPlayers[0].seatIndex;
+    }
 
     const losingKozelTeams = [];
     for (let t = 0; t < tCount; t++) {
@@ -1013,6 +1045,7 @@ class KozelServerMatch {
       id: crypto.randomUUID(),
       roundNumber: this.roundNumber,
       spasThreshold: spas,
+      penaltyMultiplier: multiplier,
       teamResults: results,
       matchFinished,
       losingKozelTeams,
