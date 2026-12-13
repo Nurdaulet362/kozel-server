@@ -262,12 +262,25 @@ function cardKey(card) {
   return `${card.rank}:${card.suit}`;
 }
 
+function isShakhaCard(c) {
+  return Boolean(c && c.suit === '♣' && c.rank === 0);
+}
+
 function cardBeats(a, b, trump) {
   if (a.suit === b.suit) return a.rank > b.rank;
   return a.suit === trump && b.suit !== trump;
 }
 
-function cardKeepCost(card, trump) {
+function cardBeatsV(a, b, trump, opts = {}) {
+  if (opts.variant === 'shakha') {
+    if (isShakhaCard(b) && !opts.targetIsLead) return false; // шаху-бьющую не перебить
+    if (isShakhaCard(a)) return true; // шаха бьёт что угодно
+  }
+  return cardBeats(a, b, trump);
+}
+
+function cardKeepCost(card, trump, variant = 'classic') {
+  if (variant === 'shakha' && isShakhaCard(card)) return 300;
   return (card.suit === trump ? 100 : 0) + cardPoints(card) * 3 + card.rank;
 }
 
@@ -303,22 +316,25 @@ function isValidLead(cards, maxLeadCount) {
   return cards.every((c) => c.suit === cards[0].suit);
 }
 
-function canBeat(attackers, target, trump) {
+function canBeat(attackers, target, trump, opts = {}) {
   if (!Array.isArray(attackers) || !Array.isArray(target)) return false;
   if (attackers.length !== target.length || attackers.length === 0) return false;
-  const targetTrumps = target.filter((c) => c.suit === trump).length;
-  const attackerTrumps = attackers.filter((c) => c.suit === trump).length;
-  if (attackerTrumps < targetTrumps) return false;
-  if (attackers.length === 1) return cardBeats(attackers[0], target[0], trump);
+  const variant = opts.variant || 'classic';
+  if (variant !== 'shakha') {
+    const targetTrumps = target.filter((c) => c.suit === trump).length;
+    const attackerTrumps = attackers.filter((c) => c.suit === trump).length;
+    if (attackerTrumps < targetTrumps) return false;
+    if (attackers.length === 1) return cardBeatsV(attackers[0], target[0], trump, opts);
+  }
 
-  const orderedTargets = [...target].sort((a, b) => cardKeepCost(b, trump) - cardKeepCost(a, trump));
+  const orderedTargets = [...target].sort((a, b) => cardKeepCost(b, trump, variant) - cardKeepCost(a, trump, variant));
   const used = new Array(attackers.length).fill(false);
 
   function match(idx) {
     if (idx === orderedTargets.length) return true;
     const t = orderedTargets[idx];
     for (let i = 0; i < attackers.length; i++) {
-      if (!used[i] && cardBeats(attackers[i], t, trump)) {
+      if (!used[i] && cardBeatsV(attackers[i], t, trump, opts)) {
         used[i] = true;
         if (match(idx + 1)) return true;
         used[i] = false;
@@ -329,11 +345,12 @@ function canBeat(attackers, target, trump) {
   return match(0);
 }
 
-function findCheapestBeatingCombo(hand, target, trump) {
+function findCheapestBeatingCombo(hand, target, trump, opts = {}) {
   const count = target.length;
   if (!Array.isArray(hand) || hand.length < count || count <= 0) return null;
-  const sorted = [...hand].sort((a, b) => cardKeepCost(a, trump) - cardKeepCost(b, trump));
-  const orderedTargets = [...target].sort((a, b) => cardKeepCost(b, trump) - cardKeepCost(a, trump));
+  const variant = opts.variant || 'classic';
+  const sorted = [...hand].sort((a, b) => cardKeepCost(a, trump, variant) - cardKeepCost(b, trump, variant));
+  const orderedTargets = [...target].sort((a, b) => cardKeepCost(b, trump, variant) - cardKeepCost(a, trump, variant));
   const used = new Array(sorted.length).fill(false);
   const chosen = [];
 
@@ -341,7 +358,7 @@ function findCheapestBeatingCombo(hand, target, trump) {
     if (idx === orderedTargets.length) return true;
     const t = orderedTargets[idx];
     for (let i = 0; i < sorted.length; i++) {
-      if (!used[i] && cardBeats(sorted[i], t, trump)) {
+      if (!used[i] && cardBeatsV(sorted[i], t, trump, opts)) {
         used[i] = true;
         chosen.push(sorted[i]);
         if (search(idx + 1)) return true;
@@ -354,8 +371,8 @@ function findCheapestBeatingCombo(hand, target, trump) {
   return search(0) ? chosen : null;
 }
 
-function hasAnyBeatingCombo(hand, target, trump) {
-  return findCheapestBeatingCombo(hand, target, trump) !== null;
+function hasAnyBeatingCombo(hand, target, trump, opts = {}) {
+  return findCheapestBeatingCombo(hand, target, trump, opts) !== null;
 }
 
 function buildStockAndInitialTrump(remainingCards, lastDealtCard) {
@@ -422,16 +439,45 @@ function buildStockAndInitialTrump(remainingCards, lastDealtCard) {
   };
 }
 
+function buildShakhaStockAndTrump(remainingCards, lastDealtCard) {
+  if (remainingCards.length === 0) {
+    return {
+      stock: [],
+      trumpSuit: lastDealtCard.suit,
+      placement: { sixPlayerFixed: { _0: lastDealtCard } },
+      trumpCard: lastDealtCard
+    };
+  }
+  const pool = [...remainingCards];
+  const revealed = pool.shift();
+  const insertAt = crypto.randomInt(0, pool.length + 1);
+  pool.splice(insertAt, 0, revealed);
+  const items = pool.map((c) => ({
+    card: c,
+    isFaceUpOnTop: false,
+    isHalfOpenTrumpMarker: false,
+    triggersTrumpChangeWhenDrawn: false
+  }));
+  return {
+    stock: items,
+    trumpSuit: revealed.suit,
+    placement: { shakhaHiddenRandom: { _0: revealed } },
+    trumpCard: revealed
+  };
+}
+
 // MARK: - Smart Tactical Bot AI (for AFK / Disconnected Auto-Move, 1-to-1 with Swift KozelBotAI)
 
 function chooseSmartBotMove(match, seat) {
   const hand = match.players[seat].hand;
   const trump = match.trumpSuit;
+  const variant = match.variant || 'classic';
+  const opts = match.ruleOpts ? match.ruleOpts() : { variant, targetIsLead: true };
   const myTeam = teamIndexForSeat(match.mode, seat);
   const stockEmpty = match.stock.length === 0;
 
   if (!match.currentTrick) {
-    return { kind: 'lead', cards: pickBestLead(hand, trump, match.maxLeadCount, stockEmpty) };
+    return { kind: 'lead', cards: pickBestLead(hand, trump, match.maxLeadCount, stockEmpty, variant) };
   }
 
   const trick = match.currentTrick;
@@ -441,10 +487,10 @@ function chooseSmartBotMove(match, seat) {
 
   if (def === 0) {
     if (winnerTeam === myTeam) return { kind: 'pass' };
-    const beatCombo = findCheapestBeatingCombo(hand, trick.currentWinningCards, trump);
+    const beatCombo = findCheapestBeatingCombo(hand, trick.currentWinningCards, trump, opts);
     if (!beatCombo) return { kind: 'pass' };
     const potPts = trick.allPotCards.reduce((s, c) => s + cardPoints(c), 0);
-    const spendCost = beatCombo.reduce((s, c) => s + cardKeepCost(c, trump), 0);
+    const spendCost = beatCombo.reduce((s, c) => s + cardKeepCost(c, trump, variant), 0);
     if (potPts >= 10 || stockEmpty || spendCost < 115 * beatCombo.length) {
       return { kind: 'beat', cards: beatCombo };
     }
@@ -454,17 +500,17 @@ function chooseSmartBotMove(match, seat) {
   const count = trick.batchSize;
   if (partnerIsWinning) {
     const partnerSafe = trick.currentWinningCards.every(
-      (c) => (c.suit === trump && c.rank >= 6) || c.rank === 8
+      (c) => (variant === 'shakha' && isShakhaCard(c)) || (c.suit === trump && c.rank >= 6) || c.rank === 8
     );
-    return { kind: 'slough', cards: pickPartnerGiftOrTrash(hand, count, trump, partnerSafe) };
+    return { kind: 'slough', cards: pickPartnerGiftOrTrash(hand, count, trump, partnerSafe, variant) };
   }
 
-  const beatCombo = findCheapestBeatingCombo(hand, trick.currentWinningCards, trump);
+  const beatCombo = findCheapestBeatingCombo(hand, trick.currentWinningCards, trump, opts);
   if (beatCombo) {
     const potPts = trick.allPotCards.reduce((s, c) => s + cardPoints(c), 0);
     const usesHeavyTrump = beatCombo.some((c) => c.suit === trump && cardPoints(c) >= 10);
     if (potPts === 0 && !stockEmpty && usesHeavyTrump) {
-      const trash = pickCheapestTrash(hand, count, trump);
+      const trash = pickCheapestTrash(hand, count, trump, variant);
       if (trash.reduce((s, c) => s + cardPoints(c), 0) === 0) {
         return { kind: 'slough', cards: trash };
       }
@@ -472,20 +518,24 @@ function chooseSmartBotMove(match, seat) {
     return { kind: 'beat', cards: beatCombo };
   }
 
-  return { kind: 'slough', cards: pickCheapestTrash(hand, count, trump) };
+  return { kind: 'slough', cards: pickCheapestTrash(hand, count, trump, variant) };
 }
 
-function pickBestLead(hand, trump, maxCount, stockEmpty) {
+function pickBestLead(hand, trump, maxCount, stockEmpty, variant = 'classic') {
   if (hand.length === 0) return [];
+  const candidates =
+    variant === 'shakha' && hand.some((c) => !isShakhaCard(c))
+      ? hand.filter((c) => !isShakhaCard(c))
+      : hand;
 
-  const nonTrumpAces = hand.filter((c) => c.rank === 8 && c.suit !== trump);
+  const nonTrumpAces = candidates.filter((c) => c.rank === 8 && c.suit !== trump);
   if (nonTrumpAces.length > 0) {
     return nonTrumpAces.slice(0, maxCount);
   }
 
   for (const suit of SUITS) {
     if (suit === trump) continue;
-    const suited = hand.filter((c) => c.suit === suit).sort((a, b) => b.rank - a.rank);
+    const suited = candidates.filter((c) => c.suit === suit).sort((a, b) => b.rank - a.rank);
     if (suited.length >= 2 && suited[0].rank === 8 && suited[1].rank === 7 && maxCount >= 2) {
       return [suited[0], suited[1]];
     }
@@ -493,7 +543,7 @@ function pickBestLead(hand, trump, maxCount, stockEmpty) {
 
   if (maxCount >= 2) {
     const byRank = new Map();
-    for (const c of hand) {
+    for (const c of candidates) {
       if (c.suit !== trump && cardPoints(c) === 0) {
         const arr = byRank.get(c.rank) || [];
         arr.push(c);
@@ -507,30 +557,39 @@ function pickBestLead(hand, trump, maxCount, stockEmpty) {
   }
 
   if (stockEmpty) {
-    const topTrump = hand.find((c) => c.suit === trump && c.rank === 8);
+    const topTrump = candidates.find((c) => c.suit === trump && c.rank === 8);
     if (topTrump) return [topTrump];
   }
 
-  const sorted = [...hand].sort((a, b) => {
-    const pa = a.suit !== trump && a.rank === 7 ? 90 : cardKeepCost(a, trump);
-    const pb = b.suit !== trump && b.rank === 7 ? 90 : cardKeepCost(b, trump);
+  const sorted = [...candidates].sort((a, b) => {
+    const pa = a.suit !== trump && a.rank === 7 ? 90 : cardKeepCost(a, trump, variant);
+    const pb = b.suit !== trump && b.rank === 7 ? 90 : cardKeepCost(b, trump, variant);
     return pa - pb;
   });
   return [sorted[0]];
 }
 
-function pickCheapestTrash(hand, count, trump) {
+function pickCheapestTrash(hand, count, trump, variant = 'classic') {
   const sorted = [...hand].sort((a, b) => {
-    const pa = (a.suit === trump ? 500 : 0) + cardPoints(a) * 20 + a.rank;
-    const pb = (b.suit === trump ? 500 : 0) + cardPoints(b) * 20 + b.rank;
+    const pa =
+      (variant === 'shakha' && isShakhaCard(a) ? 1000 : 0) +
+      (a.suit === trump ? 500 : 0) +
+      cardPoints(a) * 20 +
+      a.rank;
+    const pb =
+      (variant === 'shakha' && isShakhaCard(b) ? 1000 : 0) +
+      (b.suit === trump ? 500 : 0) +
+      cardPoints(b) * 20 +
+      b.rank;
     return pa - pb;
   });
   return sorted.slice(0, count);
 }
 
-function pickPartnerGiftOrTrash(hand, count, trump, partnerSafe) {
-  if (!partnerSafe) return pickCheapestTrash(hand, count, trump);
+function pickPartnerGiftOrTrash(hand, count, trump, partnerSafe, variant = 'classic') {
+  if (!partnerSafe) return pickCheapestTrash(hand, count, trump, variant);
   const giftScore = (c) => {
+    if (variant === 'shakha' && isShakhaCard(c)) return -1000;
     if (c.suit === trump) return -100 - c.rank;
     if (c.rank === 8) return 15;
     if (c.rank === 7) return 50;
@@ -542,8 +601,9 @@ function pickPartnerGiftOrTrash(hand, count, trump, partnerSafe) {
 // MARK: - Authoritative Match Engine
 
 class KozelServerMatch {
-  constructor(mode, seatInfos) {
+  constructor(mode, seatInfos, variant = 'classic') {
     this.mode = mode;
+    this.variant = variant === 'shakha' ? 'shakha' : 'classic';
     this.roundNumber = 0;
     this.teamPenalties = new Array(teamCountForMode(mode)).fill(0);
     this.players = seatInfos.map((info, seatIndex) => ({
@@ -561,6 +621,7 @@ class KozelServerMatch {
     }));
     this.stock = [];
     this.trumpSuit = '♥';
+    this.trumpCard = null;
     this.initialPlacement = { topAcePermanent: { _0: { suit: '♥', rank: 8 } } };
     this.trumpHasChanged = false;
     this.latestTrumpChange = null;
@@ -618,9 +679,13 @@ class KozelServerMatch {
       }
     }
 
-    const setup = buildStockAndInitialTrump(deck, lastDealt);
+    const setup =
+      this.variant === 'shakha'
+        ? buildShakhaStockAndTrump(deck, lastDealt)
+        : buildStockAndInitialTrump(deck, lastDealt);
     this.stock = setup.stock;
     this.trumpSuit = setup.trumpSuit;
+    this.trumpCard = this.variant === 'shakha' ? setup.trumpCard : null;
     this.initialPlacement = setup.placement;
 
     for (const p of this.players) {
@@ -665,13 +730,20 @@ class KozelServerMatch {
     return this.currentTrick.requiredContribution + this.currentTrick.batchSize <= this.currentTrick.maxCardsPerPlayerInTrick;
   }
 
+  ruleOpts() {
+    return {
+      variant: this.variant,
+      targetIsLead: Boolean(this.currentTrick && this.currentTrick.faceUpBatches.length === 1)
+    };
+  }
+
   canSeatRebeat(seat) {
     if (!this.currentTrick) return false;
     if (this.deficit(seat) !== 0 || !this.canRaiseFurther()) return false;
     if (teamIndexForSeat(this.mode, this.currentTrick.currentWinnerSeat) === teamIndexForSeat(this.mode, seat)) {
       return false;
     }
-    return hasAnyBeatingCombo(this.players[seat].hand, this.currentTrick.currentWinningCards, this.trumpSuit);
+    return hasAnyBeatingCombo(this.players[seat].hand, this.currentTrick.currentWinningCards, this.trumpSuit, this.ruleOpts());
   }
 
   isSeatOfferedRebeat(seat) {
@@ -728,7 +800,7 @@ class KozelServerMatch {
 
     const def = this.deficit(seat);
     if (def === 0) {
-      if (!intendToBeat || !this.canRaiseFurther() || !canBeat(cards, trick.currentWinningCards, this.trumpSuit)) {
+      if (!intendToBeat || !this.canRaiseFurther() || !canBeat(cards, trick.currentWinningCards, this.trumpSuit, this.ruleOpts())) {
         throw new Error('Карты не бьют старшие на кону.');
       }
       this.removeCards(cards, seat);
@@ -753,7 +825,7 @@ class KozelServerMatch {
     }
 
     if (intendToBeat) {
-      if (!canBeat(cards, trick.currentWinningCards, this.trumpSuit)) {
+      if (!canBeat(cards, trick.currentWinningCards, this.trumpSuit, this.ruleOpts())) {
         throw new Error('Карты не бьют старшие на кону.');
       }
       this.removeCards(cards, seat);
@@ -917,6 +989,7 @@ class KozelServerMatch {
   }
 
   drawFromStockStarting(winnerSeat) {
+    let lastDrawn = null;
     while (this.stock.length > 0) {
       let drewAny = false;
       for (let off = 0; off < this.mode; off++) {
@@ -926,8 +999,9 @@ class KozelServerMatch {
           const item = this.stock.shift();
           this.players[seat].hand.push(item.card);
           drewAny = true;
+          lastDrawn = { card: item.card, seat };
 
-          if (item.triggersTrumpChangeWhenDrawn && !this.trumpHasChanged) {
+          if (this.variant !== 'shakha' && item.triggersTrumpChangeWhenDrawn && !this.trumpHasChanged) {
             const oldSuit = this.trumpSuit;
             this.trumpSuit = item.card.suit;
             this.trumpHasChanged = true;
@@ -944,6 +1018,21 @@ class KozelServerMatch {
       }
       if (!drewAny) break;
     }
+
+    if (this.variant === 'shakha' && lastDrawn) {
+      const oldSuit = this.trumpSuit;
+      this.trumpSuit = lastDrawn.card.suit;
+      this.trumpCard = lastDrawn.card;
+      this.trumpHasChanged = true;
+      this.latestTrumpChange = {
+        id: crypto.randomUUID(),
+        playerSeat: lastDrawn.seat,
+        playerName: this.players[lastDrawn.seat].name,
+        revealedCard: lastDrawn.card,
+        oldSuit,
+        newSuit: lastDrawn.card.suit
+      };
+    }
   }
 
   initialTrumpMultiplier() {
@@ -952,6 +1041,7 @@ class KozelServerMatch {
       p.topAcePermanent?._0 ||
       p.penultimateSixHalfOpen?._0 ||
       p.sixthCardHalfOpen?._0 ||
+      p.shakhaHiddenRandom?._0 ||
       p.sixPlayerFixed?._0;
     if (card && (card.rank === 8 || card.rank === 0)) {
       return 2;
@@ -1104,6 +1194,7 @@ class KozelServerMatch {
 
     return {
       mode: this.mode,
+      variant: this.variant,
       roundNumber: this.roundNumber,
       viewerSeat,
       myHand: this.players[viewerSeat].hand,
@@ -1123,6 +1214,7 @@ class KozelServerMatch {
       isExposedStockCardOnTop: topFaceUp,
       cardsAboveHalfOpenMarker: markerIdx >= 0 ? markerIdx : null,
       trumpSuit: this.trumpSuit,
+      trumpCard: this.variant === 'shakha' ? this.trumpCard : null,
       initialPlacement: this.initialPlacement,
       trumpHasChanged: this.trumpHasChanged,
       latestTrumpChange: this.latestTrumpChange,
@@ -1250,6 +1342,7 @@ function createKozelServer(options = {}) {
           code: room.code,
           hostName: hostPlayer?.name || 'Хост',
           mode: room.mode,
+          variant: room.variant || 'classic',
           joinedCount: room.players.length,
           hasPassword: Boolean(room.passwordHash)
         });
@@ -1376,7 +1469,8 @@ function createKozelServer(options = {}) {
         token: p.token,
         name: p.name,
         isConnected: Boolean(p.ws && p.ws.readyState === 1)
-      }))
+      })),
+      room.variant || 'classic'
     );
     scheduleMatchTimers(room);
     broadcastRoomState(room);
@@ -1410,6 +1504,7 @@ function createKozelServer(options = {}) {
           lobby: {
             roomCode: room.code,
             mode: room.mode,
+            variant: room.variant || 'classic',
             hostSeatIndex,
             mySeatIndex: p.seatIndex,
             hasPassword: Boolean(room.passwordHash),
@@ -1603,6 +1698,7 @@ function createKozelServer(options = {}) {
               const room = {
                 code,
                 mode,
+                variant: 'classic',
                 passwordHash: null,
                 hostToken: matched[0].token,
                 players: matched.map((m, idx) => ({
@@ -1660,6 +1756,7 @@ function createKozelServer(options = {}) {
             const room = {
               code,
               mode,
+              variant: msg.variant === 'shakha' ? 'shakha' : 'classic',
               passwordHash:
                 typeof msg.passwordHash === 'string' && msg.passwordHash.length === 64
                   ? msg.passwordHash
@@ -1705,6 +1802,9 @@ function createKozelServer(options = {}) {
               break;
             }
 
+            if (room.variant === 'shakha' && msg.supportsShakha !== true) {
+              throw new Error('Бұл бөлме «Шаха» түрінде — қосымшаны жаңартыңыз / Комната «Шаха» — обновите приложение.');
+            }
             if (room.match) throw new Error('Матч в этой комнате уже идёт.');
             if (room.players.length >= room.mode) throw new Error('Комната уже заполнена.');
             if (room.passwordHash && !safeHashEqual(room.passwordHash, msg.passwordHash)) {
@@ -2030,5 +2130,7 @@ if (require.main === module) {
 module.exports = {
   createKozelServer,
   KozelServerMatch,
-  chooseSmartBotMove
+  chooseSmartBotMove,
+  canBeat,
+  isShakhaCard
 };
