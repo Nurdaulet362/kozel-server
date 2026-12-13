@@ -674,6 +674,12 @@ class KozelServerMatch {
     return hasAnyBeatingCombo(this.players[seat].hand, this.currentTrick.currentWinningCards, this.trumpSuit);
   }
 
+  isSeatOfferedRebeat(seat) {
+    if (!this.currentTrick) return false;
+    if (this.deficit(seat) !== 0 || !this.canRaiseFurther()) return false;
+    return teamIndexForSeat(this.mode, this.currentTrick.currentWinnerSeat) !== teamIndexForSeat(this.mode, seat);
+  }
+
   playLead(seat, cards) {
     if (this.lastCompletedRound || this.isMatchOver) throw new Error('Раунд завершён.');
     if (this.currentTrick || seat !== this.activeTurnSeat) throw new Error('Сейчас не ваш ход.');
@@ -842,7 +848,7 @@ class KozelServerMatch {
     let cursor = (afterSeat + 1) % this.mode;
     let safety = 0;
     while (cursor !== trick.currentWinnerSeat && safety < this.mode) {
-      if (this.canSeatRebeat(cursor)) {
+      if (this.isSeatOfferedRebeat(cursor)) {
         this.activeTurnSeat = cursor;
         return;
       }
@@ -1458,6 +1464,10 @@ function createKozelServer(options = {}) {
       if (explicitLeave) {
         matchPlayer.isAutoPlay = true;
       }
+    }
+    if (explicitLeave) {
+      player.leftExplicitly = true;
+      player.token = 'left:' + player.token + ':' + Date.now();
     }
 
     const anyHumanStillConnected = room.players.some((p) => p.ws && p.ws.readyState === 1);
